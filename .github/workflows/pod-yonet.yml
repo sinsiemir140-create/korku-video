@@ -1,0 +1,119 @@
+name: Pod Yonet
+
+on:
+  workflow_dispatch:
+    inputs:
+      islem:
+        description: "baslat = pod ac, durum = goster, stop = durdur (disk kalir), terminate = tamamen sil"
+        type: choice
+        options: [baslat, durum, stop, terminate]
+        default: baslat
+      gpu:
+        description: "Sadece baslat icin: GPU turu (RunPod'daki tam ad)"
+        default: "NVIDIA GeForce RTX 4090"
+      network_volume_id:
+        description: "Sadece baslat icin: kalici disk (Network Volume) ID, yoksa bos"
+        default: ""
+      volume_yolu:
+        description: "Sadece baslat icin: kalici diskin pod icindeki yolu"
+        default: "/workspace"
+      datacenter:
+        description: "Sadece baslat icin: veri merkezi (ornek EU-RO-1), bos = otomatik"
+        default: ""
+
+jobs:
+  yonet:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pod islemi
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_TEMPLATE_ID: ${{ secrets.RUNPOD_TEMPLATE_ID }}
+          PANEL_SIFRE: ${{ secrets.PANEL_SIFRE }}
+          ISLEM: ${{ inputs.islem }}
+          GPU: ${{ inputs.gpu }}
+          VOLUME_ID: ${{ inputs.network_volume_id }}
+          VOLUME_YOLU: ${{ inputs.volume_yolu }}
+          DATACENTER: ${{ inputs.datacenter }}
+          KOD_URL: https://github.com/${{ github.repository }}/raw/main/proje.zip
+        run: |
+          python3 - <<'PY'
+          import os, json, time, urllib.request, urllib.error
+          API = "https://api.runpod.io/v2"
+          KEY = os.environ["RUNPOD_API_KEY"]
+          AD = "korku-video-panel"
+          ISLEM = os.environ["ISLEM"]
+
+          def istek(metod, yol, veri=None):
+              req = urllib.request.Request(API + yol, method=metod,
+                  data=json.dumps(veri).encode() if veri is not None else None,
+                  headers={"Authorization": "Bearer " + KEY, "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=60) as r:
+                      b = r.read()
+                      return r.status, (json.loads(b) if b else {})
+              except urllib.error.HTTPError as e:
+                  b = e.read()
+                  try: return e.code, json.loads(b)
+                  except Exception: return e.code, {"detail": b.decode("utf-8", "replace")[:500]}
+
+          def ozet(satir):
+              print(satir)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f: f.write(satir + "\n\n")
+
+          def liste(d):
+              if isinstance(d, list): return d
+              for k in ("pods", "data", "items"):
+                  if isinstance(d.get(k), list): return d[k]
+              return []
+
+          kod, d = istek("GET", "/pods")
+          if kod != 200:
+              raise SystemExit(f"Pod listesi alinamadi ({kod}): {d.get('detail', d)}. API anahtarini kontrol et.")
+          podlar = [p for p in liste(d) if p.get("name") == AD and p.get("status") != "TERMINATED"]
+
+          if ISLEM == "baslat":
+              if podlar:
+                  p = podlar[0]; pid = p["id"]
+                  if p.get("status") == "EXITED":
+                      kod, d = istek("POST", f"/pods/{pid}/action", {"action": "start"})
+                      ozet(f"Durmus pod yeniden baslatildi: `{pid}` (kod {kod})")
+                  else:
+                      ozet(f"Zaten bir pod var: `{pid}` durum: {p.get('status')}")
+              else:
+                  govde = {"name": AD, "templateId": os.environ["RUNPOD_TEMPLATE_ID"],
+                           "gpu": {"id": os.environ["GPU"], "count": 1},
+                           "env": {"PANEL_SIFRE": os.environ["PANEL_SIFRE"], "KOD_URL": os.environ["KOD_URL"]}}
+                  if os.environ["DATACENTER"].strip(): govde["dataCenterIds"] = [os.environ["DATACENTER"].strip()]
+                  if os.environ["VOLUME_ID"].strip():
+                      govde["mounts"] = {"network": [{"volumeId": os.environ["VOLUME_ID"].strip(), "path": os.environ["VOLUME_YOLU"]}]}
+                  kod, d = istek("POST", "/pods", govde)
+                  if kod not in (200, 201):
+                      ipucu = {400: "Bu GPU su an yok olabilir, baska GPU dene.", 402: "RunPod bakiyesi yetersiz.",
+                               404: "Sablon ID'si yanlis.", 409: "GPU/hesap limiti dolu.", 422: "Istek hatali."}.get(kod, "")
+                      raise SystemExit(f"Pod acilamadi ({kod}): {d.get('detail', d)} {d.get('errors', '')} {ipucu}")
+                  pid = d["id"]
+                  ozet(f"Pod acildi: `{pid}` ({os.environ['GPU']})")
+              durum = "?"
+              for _ in range(48):                      # en fazla 12 dk RUNNING bekle
+                  kod, d = istek("GET", f"/pods/{pid}")
+                  durum = d.get("status", "?")
+                  if durum in ("RUNNING", "ERROR", "TERMINATED"): break
+                  time.sleep(15)
+              ozet(f"Pod durumu: **{durum}**")
+              ozet(f"Panel adresi: https://{pid}-8000.proxy.runpod.net")
+              ozet("Ilk kurulumda modeller inerken panel 20-30 dk sonra acilabilir. Acilmazsa biraz bekleyip tekrar dene.")
+          else:
+              if not podlar:
+                  ozet("Calisan ya da durmus korku-video-panel pod'u yok.")
+              for p in podlar:
+                  pid = p["id"]
+                  if ISLEM == "durum":
+                      ozet(f"Pod `{pid}` durum: {p.get('status')}  panel: https://{pid}-8000.proxy.runpod.net")
+                  elif ISLEM == "terminate":
+                      kod, d = istek("DELETE", f"/pods/{pid}")
+                      ozet(f"Pod `{pid}` silindi (kod {kod})" if kod in (200, 204) else f"Silinemedi ({kod}): {d.get('detail', d)}")
+                  else:
+                      kod, d = istek("POST", f"/pods/{pid}/action", {"action": "stop"})
+                      ozet(f"Pod `{pid}` durduruldu (kod {kod})" if kod == 200 else f"Durdurulamadi ({kod}): {d.get('detail', d)}")
+          PY
