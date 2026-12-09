@@ -1,0 +1,27 @@
+name: Sablon Listele
+
+on:
+  workflow_dispatch:
+
+jobs:
+  listele:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sablonlari goster
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.error
+          req = urllib.request.Request("https://api.runpod.io/v2/templates",
+              headers={"Authorization": "Bearer " + os.environ["RUNPOD_API_KEY"]})
+          try:
+              d = json.loads(urllib.request.urlopen(req, timeout=60).read())
+          except urllib.error.HTTPError as e:
+              raise SystemExit(f"Hata {e.code}: {e.read().decode('utf-8', 'replace')[:400]}")
+          liste = d.get("templates", []) if isinstance(d, dict) else d
+          satirlar = [f"- **{t.get('name')}** : `{t.get('id')}`" for t in liste]
+          cikti = "Senin sablonlarin:\n\n" + ("\n".join(satirlar) if satirlar else "Hic sablon bulunamadi.")
+          print(cikti)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f: f.write(cikti + "\n")
+          PY
