@@ -1,0 +1,40 @@
+name: Sablon Ara
+
+on:
+  workflow_dispatch:
+    inputs:
+      aranan:
+        description: "Sablon adinda ya da imajinda aranacak kelime"
+        default: "wan"
+
+jobs:
+  ara:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Herkese acik sablonlarda ara
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          ARANAN: ${{ inputs.aranan }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.error
+          kelime = os.environ["ARANAN"].strip().lower()
+          bulunan, rapor = {}, []
+          for kaynak in ("official", "verified", "community"):
+              req = urllib.request.Request(f"https://api.runpod.io/v2/catalog/templates?source={kaynak}",
+                  headers={"Authorization": "Bearer " + os.environ["RUNPOD_API_KEY"]})
+              try:
+                  d = json.loads(urllib.request.urlopen(req, timeout=60).read())
+              except urllib.error.HTTPError as e:
+                  rapor.append(f"{kaynak}: HATA {e.code} {e.read().decode('utf-8', 'replace')[:200]}")
+                  continue
+              liste = d.get("templates", []) if isinstance(d, dict) else d
+              rapor.append(f"{kaynak}: {len(liste)} sablon tarandi")
+              for t in liste:
+                  if kelime in (t.get("name") or "").lower() or kelime in (t.get("image") or "").lower():
+                      bulunan[t.get("id")] = (t.get("name"), t.get("image"), kaynak)
+          satirlar = [f"- **{n}** : `{i}`  ({im}, {k})" for i, (n, im, k) in bulunan.items()]
+          cikti = f"Aranan: {kelime}\n\n" + ("\n".join(satirlar) if satirlar else "Eslesen sablon bulunamadi.") + "\n\n" + "\n".join(rapor)
+          print(cikti)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f: f.write(cikti + "\n")
+          PY
